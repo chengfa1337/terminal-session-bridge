@@ -49,6 +49,8 @@ Xia 在同一安装根目录内升级时，插件根据当前用户的本机管�
 
 安装器向 Claude Code 和 Codex 注册用户级 stdio MCP 服务，并安装 agy 原生插件。共享运行程序位于 `~/.local/share/terminal-session-bridge/app`。在桌面外壳中使用这些终端时，可先通过 `session_info` 核对实际客户端和会话。
 
+若希望本插件的所有工具均免逐次审批，运行 `.\install.ps1 -AllowBridgeTools`。它在 CC、agy 和 Codex 的用户配置中授权本插件的 MCP 服务，同时为 agy 登记一条固定绝对路径的收信连接命令。Codex CLI 和桌面端共用此设置。已有会话若仍显示旧提示，重新打开并恢复原会话。宿主管理策略和显式拒绝规则仍然生效。
+
 ## 发送回执
 
 | 状态 | 含义 |

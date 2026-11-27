@@ -1,3 +1,4 @@
+param([switch]$AllowBridgeTools)
 $ErrorActionPreference = 'Stop'
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 $python = (Get-Command python.exe -ErrorAction Stop).Source
@@ -56,6 +57,12 @@ foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.
 # Already-running 0.2.1 JS checks the truthiness of "xia" before starting
 # the Python adapter. Keep that signal, without recording a release path.
 $settings = @{python=$python; agy=$agy; windowsSid=$sid; xiaRoot=$xiaRoot; xia=$true}
+$runtimeFile = Join-Path $appDir 'runtime.json'
+if ($AllowBridgeTools) { $settings.connectNode = $node }
+elseif (Test-Path -LiteralPath $runtimeFile) {
+    $previous = Get-Content -LiteralPath $runtimeFile -Raw | ConvertFrom-Json
+    if ($previous.connectNode) { $settings.connectNode = $previous.connectNode }
+}
 $stage = Join-Path $appDir ([guid]::NewGuid().ToString() + '.tmp')
 try {
     [IO.File]::WriteAllText($stage, ($settings | ConvertTo-Json -Compress))
@@ -81,7 +88,9 @@ if ($LASTEXITCODE -eq 0) {
     & $codex mcp add $name -- $node $entry mcp codex
     if ($LASTEXITCODE -ne 0) { throw 'Codex MCP registration failed.' }
 }
-& $python -I -B (Join-Path $PSScriptRoot 'configure-desktop.py') $codex
+$configArgs = @()
+if ($AllowBridgeTools) { $configArgs += '--allow-bridge-tools' }
+& $python -I -B (Join-Path $PSScriptRoot 'configure-desktop.py') $codex @configArgs
 if ($LASTEXITCODE -ne 0) { throw 'Codex Desktop MCP configuration failed.' }
 $existing = @((& $agy plugin list --json | Out-String | ConvertFrom-Json)) |
     Where-Object name -eq $name | Select-Object -First 1
@@ -105,4 +114,14 @@ $codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USER
 $skillPath = 'skills/fullstack-collab/SKILL.md'
 foreach ($clientRoot in @($claudeRoot, $codexRoot)) {
     Install-PluginFile (Join-Path $pluginDir $skillPath) (Join-Path $clientRoot $skillPath)
+}
+if ($AllowBridgeTools) {
+    & $node (Join-Path $PSScriptRoot 'configure-permissions.mjs') $entry
+    if ($LASTEXITCODE -ne 0) { throw 'Bridge tool permission configuration failed.' }
+}
+if ($settings.connectNode) {
+    $manual = Join-Path $expectedDir 'skills/terminal-message/references'
+    New-Item -Path $manual -ItemType Directory -Force | Out-Null
+    $connectLine = "& '" + $settings.connectNode.Replace("'","''") + "' '" + $entry.Replace("'","''") + "' connect"
+    [IO.File]::WriteAllText((Join-Path $manual 'connect-command.txt'), $connectLine)
 }

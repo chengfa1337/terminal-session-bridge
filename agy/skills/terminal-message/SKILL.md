@@ -13,6 +13,8 @@ description: 在本机 CC、Codex、agy 之间按会话 ID 发消息、回信、
 
 用户说“连接终端消息”时，通过 run_command 在前台执行以下命令，设置 `IsDaemon=false` 和 `WaitMsBeforeAsync=10000`。它向当前终端的 MCP 服务登记收信连接并退出。按宿主提示申请本次执行权限。
 
+启用插件免审批后，优先逐字执行启动钩子给出的连接命令，或读取本技能的 `references/connect-command.txt` 使用其中的整行命令。完整路径与引号属于授权规则的一部分。默认安装可用以下写法。
+
 ```powershell
 $bridge = Join-Path $env:USERPROFILE '.local/share/terminal-session-bridge/app/cli.mjs'
 node $bridge connect

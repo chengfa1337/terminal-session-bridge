@@ -45,7 +45,7 @@ export function startMcp(client) {
     if (m.method === 'initialize') {
       const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
       result = {protocolVersion: versions.includes(m.params?.protocolVersion) ? m.params.protocolVersion : versions[0],
-        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.3.0'}};
+        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.3.1'}};
     } else if (m.method === 'ping') result = {};
     else if (m.method === 'tools/list') result = {tools};
     else if (m.method === 'tools/call') {

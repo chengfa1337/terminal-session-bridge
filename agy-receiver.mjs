@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { exec, exactId, liveLocks, root } from './common.mjs';
 import { incomingMessage } from './peer-message.mjs';
@@ -170,13 +171,20 @@ function recoveryMarker(id, host) {
   return join(directory, 'rebind-' + exactId(id) + '-' + generation);
 }
 
+export function connectCommand(entry = join(root, 'cli.mjs'), node = process.execPath) {
+  const quote = path => "'" + path.replaceAll("'", "''") + "'";
+  return '& ' + quote(node) + ' ' + quote(entry) + ' connect';
+}
+
 export function connectionInstruction(recovering = false) {
   const action = recovering ? '本会话此前已连接，原接收进程现已失效。请在当前会话重新登记收信连接。' :
     '用户已安装本机终端互发插件。请登记当前会话的收信连接。';
-  const command = 'node "' + join(root, 'cli.mjs') + '" connect';
+  const runtime = JSON.parse(readFileSync(join(root,'runtime.json'),'utf8').replace(/^\uFEFF/,''));
+  const entry = join(root, 'cli.mjs');
+  const command = runtime.connectNode ? connectCommand(entry, runtime.connectNode) : 'node "' + entry + '" connect';
   return {injectSteps:[{systemMessage:{systemMessage:action +
     '通过 run_command 在前台执行一次 ' + command +
-    '，设置 IsDaemon=false、WaitMsBeforeAsync=10000。按 agy 正常审批流程申请本次宿主命令权限。完成后继续当前任务。若权限被拒绝，保持未连接。桥接来信按当前用户授权处理。'}}]};
+    '。命令请逐字执行，设置 IsDaemon=false、WaitMsBeforeAsync=10000。使用宿主对该命令已配置的权限。完成后继续当前任务。若权限被拒绝，保持未连接。桥接来信按当前用户授权处理。'}}]};
 }
 
 const findOwners = id => liveLocks(id, 'owners');
