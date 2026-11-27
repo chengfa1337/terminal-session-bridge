@@ -13,6 +13,8 @@ export class DaemonUnavailableError extends Error {
   constructor(message) { super(message); this.name = 'DaemonUnavailableError'; }
 }
 
+export class QueueThreadNotStoredError extends Error {}
+
 function cancelled() {
   return Object.assign(new Error('Bridge request was cancelled.'), { name: 'AbortError', code: 'ABORT_ERR' });
 }
@@ -386,8 +388,12 @@ export function queueToTerminalThread({ threadId, text, env = process.env, signa
             // Node sets `syscall: 'spawn <file>'` on errors raised while starting the child.
             const startFailure = typeof error.syscall === 'string' && error.syscall.startsWith('spawn');
             if (startFailure) { reject(new Error('The Codex executable could not be started.')); return; }
-            if (error.code === 1 && /no rollout found for thread id|No active session found matching/i.test(String(stderr))) {
-              reject(new Error('The selected Codex session was not found in the Codex thread store.'));
+            if (error.code === 1 && new RegExp('no rollout found for thread id ' + threadId + '(?:\\s|\\)|$)', 'i').test(String(stderr))) {
+              reject(new QueueThreadNotStoredError('Codex 尚未为此会话创建对话记录。'));
+              return;
+            }
+            if (error.code === 1 && /No active session found matching/i.test(String(stderr))) {
+              reject(new Error('Codex 原生队列找不到目标会话。'));
               return;
             }
             reject(unknown('Codex queue did not complete.'));

@@ -18,7 +18,7 @@ class ProcessInfo(ctypes.Structure):
                 ('status', win.ULONG), ('session', win.DWORD), ('restartable', win.BOOL)]
 
 
-def agy_owners(path):
+def lock_owners(path, executable):
     # Restart Manager reports processes currently holding this file. Query only.
     api = ctypes.WinDLL('rstrtmgr', use_last_error=True)
     handle = win.DWORD()
@@ -38,7 +38,7 @@ def agy_owners(path):
                                  entries, ctypes.byref(reason))
             if code == 0:
                 return [row.process.pid for row in (entries or [])[:count.value]
-                        if row.app.lower() == 'agy.exe']
+                        if row.app.lower() == executable]
             if code != 234:  # ERROR_MORE_DATA, including concurrent opens
                 raise ctypes.WinError(code)
             count.value = needed.value
@@ -91,9 +91,9 @@ def sessions(exact, agy_parent):
             if session_id != path.stem.lower() or not held(path):
                 continue
             if agy_parent == 'owners' and client == 'agy':
-                for pid in agy_owners(path):
+                for pid in lock_owners(path, 'agy.exe'):
                     yield {'client': client, 'session_id': session_id, 'pid': pid}
-            elif not agy_parent or agy_parent in agy_owners(path):
+            elif not agy_parent or agy_parent in lock_owners(path, 'agy.exe'):
                 yield {'client': client, 'session_id': session_id}
 
 

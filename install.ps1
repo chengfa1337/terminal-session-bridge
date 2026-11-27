@@ -31,8 +31,17 @@ New-Item -ItemType Directory -Path $receiverDir -Force | Out-Null
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & icacls.exe $receiverDir '/inheritance:r' '/grant:r' ("*" + $sid + ':(OI)(CI)F') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot protect the local receiver keys.' }
-@{python=$python; agy=$agy} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
-foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','agy-receiver.mjs','router.mjs','mcp.mjs','cli.mjs') {
+$xia = $env:XIA_CTL
+if (-not $xia) { $xia = (Get-Command Xia-ctl.exe -ErrorAction SilentlyContinue).Source }
+if (-not $xia) {
+    $daemon = Get-Process -Name Xia-daemon -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($daemon.Path) {
+        $candidate = Join-Path (Split-Path -Parent $daemon.Path) 'Xia-ctl.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $xia = $candidate }
+    }
+}
+@{python=$python; agy=$agy; windowsSid=$sid; xia=$xia} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
+foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','xia_first_contact.py','first-contact.mjs','agy-receiver.mjs','router.mjs','mcp.mjs','cli.mjs') {
     Install-PluginFile (Join-Path $PSScriptRoot $file) (Join-Path $appDir $file)
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vendor') -Destination $appDir -Recurse -Force

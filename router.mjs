@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { discoverClaudeSessions, resolveClaudeSession, sendToClaude } from './vendor/claude-sessions.mjs';
-import { openDaemon, DaemonUnavailableError, queueToTerminalThread, sendToTerminalThread } from './vendor/codex-daemon.mjs';
+import { openDaemon, DaemonUnavailableError, QueueThreadNotStoredError, queueToTerminalThread, sendToTerminalThread } from './vendor/codex-daemon.mjs';
 import { exactId, liveLocks, messageText, uuid } from './common.mjs';
 import { readyAgy, sendAgy } from './agy-receiver.mjs';
 import { incomingMessage } from './peer-message.mjs';
+import { firstContact, storedThreads } from './first-contact.mjs';
 
 async function loadedCodex(id) {
   let daemon;
@@ -37,9 +38,22 @@ export async function discover(id) {
   return [...records.values()];
 }
 export async function listSessions() {
-  return Promise.all((await discover()).map(async ({client, session_id}) => ({
-    client, session_id, status: client === 'agy' && !await readyAgy(session_id) ? 'needs_connection' : 'available'
-  })));
+  const peers = await discover();
+  const standalone = peers.filter(s => s.client === 'codex' && !s.daemon).map(s => s.session_id);
+  const stored = await storedThreads(standalone);
+  return Promise.all(peers.map(async ({client, session_id, daemon}) => {
+    let status = 'available';
+    if (client === 'agy' && !await readyAgy(session_id) && await firstContact('agy', session_id) !== 'ready') status = 'needs_connection';
+    if (client === 'codex' && !daemon && stored.get(session_id) !== 'stored' && await firstContact('codex', session_id) !== 'ready') {
+      status = stored.get(session_id) === 'missing' ? 'first_contact_unavailable' : 'readiness_unknown';
+    }
+    return {client, session_id, status};
+  }));
+}
+async function submitFirst(client, id, text) {
+  const result = await firstContact(client, id, text);
+  if (result === 'unconfirmed') throw Object.assign(new Error('无法确认首次输入是否已提交，请检查目标窗口。'), {deliveryUnknown:true});
+  return result === 'submitted';
 }
 export async function sendMessage(sender, target, message) {
   const id = exactId(target);
@@ -59,14 +73,20 @@ export async function sendMessage(sender, target, message) {
     await sendToClaude({...endpoint, message: text, senderName: sender.client + ' ' + from});
     status = 'written';
   } else if (peer.client === 'agy') {
-    await sendAgy(id, data);
+    if (await readyAgy(id)) await sendAgy(id, data);
+    else if (!await submitFirst('agy', id, text)) throw Error('此 agy 会话还没有接入，也未找到可接收首条消息的空闲输入框。');
   } else if (peer.daemon) {
     const daemon = await openDaemon();
     try { await sendToTerminalThread(daemon, {threadId: id, text, messageId: data.message_id}); }
     finally { daemon.close(); }
   } else {
-    await queueToTerminalThread({threadId: id, text});
-    status = 'queued';
+    try {
+      await queueToTerminalThread({threadId: id, text});
+      status = 'queued';
+    } catch (error) {
+      if (!(error instanceof QueueThreadNotStoredError)) throw error;
+      if (!await submitFirst('codex', id, text)) throw Error('此独立 Codex 会话尚无对话记录，也未找到可自动接收首条消息的空闲输入框。没有改投其他会话。');
+    }
   }
   return {status, message_id: data.message_id, from_session_id: from, to_session_id: id, to_client: peer.client};
 }

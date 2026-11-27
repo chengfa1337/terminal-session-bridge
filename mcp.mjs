@@ -3,6 +3,7 @@ import { codexCaller, exactId, liveLocks } from './common.mjs';
 import { resolveClaudeCaller } from './vendor/claude-sessions.mjs';
 import { listSessions, sendMessage } from './router.mjs';
 import { startAgyInbox } from './agy-receiver.mjs';
+import { firstContact } from './first-contact.mjs';
 
 const empty = {type: 'object', properties: {}, additionalProperties: false};
 const tools = [
@@ -37,7 +38,7 @@ export function startMcp(client) {
     if (m.method === 'initialize') {
       const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
       result = {protocolVersion: versions.includes(m.params?.protocolVersion) ? m.params.protocolVersion : versions[0],
-        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.2.0'}};
+        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.2.1'}};
     } else if (m.method === 'ping') result = {};
     else if (m.method === 'tools/list') result = {tools};
     else if (m.method === 'tools/call') {
@@ -62,6 +63,18 @@ export function startMcp(client) {
     const host = startAgyInbox().catch(() => {
       process.stderr.write('终端消息接收器初始化失败。\n');
     });
+    // The TUI may still be painting when MCP initializes. Never reset an
+    // existing conversation or retry a command whose input was accepted.
+    let stopped = false, timer;
+    function schedule(attempt) {
+      timer = setTimeout(async () => {
+        const result = await firstContact('init-agy', process.ppid).catch(() => 'unconfirmed');
+        if (!stopped && result === 'unavailable' && attempt < 3) schedule(attempt + 1);
+      }, 800 * attempt);
+      timer.unref();
+    }
+    if (process.env.XIA_SESSION) schedule(1);
+    input.once('close', () => { stopped = true; clearTimeout(timer); });
     input.once('close', () => { host.then(close => close?.()); });
   }
   input.on('line', line => {

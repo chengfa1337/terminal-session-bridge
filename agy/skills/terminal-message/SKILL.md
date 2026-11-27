@@ -7,6 +7,8 @@ description: 在本机 CC、Codex、agy 之间按会话 ID 发消息、回信、
 
 查看自己的 ID 用 `session_info`，查看在线终端用 `list_sessions`。状态为 `needs_connection` 表示 agy 的收信连接尚未就绪。
 
+在 Xia 的空白窗口里，直接按原生 ID 发送第一条消息即可。用户正在编辑草稿时，保留草稿并报告目标状态。
+
 用户说“连接终端消息”时，通过 run_command 在前台执行以下命令，设置 `IsDaemon=false` 和 `WaitMsBeforeAsync=10000`。它向当前终端的 MCP 服务登记收信连接并退出。按宿主提示申请本次执行权限。
 
 ```powershell

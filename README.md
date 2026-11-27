@@ -14,6 +14,14 @@
 
 agy 在首轮通过一次前台命令登记收信连接。命令返回 `ready` 后立即退出，随后由插件的 MCP 进程监听，终端底部无需挂着后台任务。若客户端询问本次连接的权限，按需选择。列表中显示 `needs_connection` 时，可在对应的 agy 会话说 **“连接终端消息”**。从旧版升级时，重新打开终端并恢复原会话即可加载新版。
 
+### 发给刚打开的窗口
+
+CC 可以通过原生收件通道接收第一条消息，连接共享服务的 Codex 也可以直接开始第一轮。在 Windows 的 Xia 中，独立 Codex 尚无对话记录时，插件核对会话 UUID、所属进程和空白输入框，再用 Xia 的输入版本校验提交第一条来信。全新 agy 窗口会自动执行本地 `/new` 分配原生 ID，第一条来信即可启动对话。此功能需要支持输入版本校验的 Xia（协议 v5、功能级别 11 或更高），并与目标进程处于相同权限级别。
+
+正在编辑草稿、等待审批或无法核实目标时，插件会保留窗口内容。在其他终端中，独立 Codex 尚未建立记录且没有首条输入通道时，列表显示 `first_contact_unavailable`。无法确认状态时显示 `readiness_unknown`。首次输入结果不确定时，先检查目标窗口再重发。
+
+Xia 中的空白 agy 以跨终端来信开始首轮时，会直接处理来信。需要在 agy 正忙时也接收后续来信，可以通过“连接终端消息”启用原生收信连接。
+
 ## 插件包含什么
 
 - **2 个技能。** `terminal-message` 随 agy 插件安装，用于连接和收发消息。`fullstack-collab` 安装到三个客户端，用于前后端分工与联调。
@@ -35,7 +43,7 @@ agy 在首轮通过一次前台命令登记收信连接。命令返回 `ready` �
 | 状态 | 含义 |
 | --- | --- |
 | `written` | 已写入 CC 原生收件通道。接收方的跨会话审批设置决定何时进入对话。 |
-| `submitted` | agy 的 `agentapi` 或已加载目标的 Codex daemon 已接受投递。 |
+| `submitted` | agy 的 `agentapi`、Codex daemon 或目标 Xia 窗口的受保护输入接口已接受投递。 |
 | `queued` | Codex 原生队列已接受消息。若目标窗口恰好关闭，消息可能在再次打开时出现。 |
 
 这些回执记录的是传输状态。需要确认对方已读时，可以在消息中请对方回信。无法确认投递的请求会返回错误，重发前应核对目标会话。
@@ -49,5 +57,6 @@ CC 和 Codex 的底层传输代码来自 KeeVeeG 的 MIT 许可项目，在 `ven
 运行本功能的定向测试
 
 ```powershell
-node --test tests/session-id.test.mjs tests/agy-delivery.test.mjs
+node --test tests/session-id.test.mjs tests/agy-delivery.test.mjs tests/first-contact.test.mjs
+python -B tests/test_first_contact.py
 ```
