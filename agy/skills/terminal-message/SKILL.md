@@ -9,6 +9,8 @@ description: 在本机 CC、Codex、agy 之间按会话 ID 发消息、回信、
 
 在 Xia 的空白窗口里，直接按原生 ID 发送第一条消息即可。用户正在编辑草稿时，保留草稿并报告目标状态。
 
+用户指定 Codex 桌面端时，用同一个 `send_message` 传入目标 UUID、正文和 `target_surface: desktop`。只给 ID 时由桥接自动选择。返回 `choose_surface` 时请用户指定桌面端或终端。
+
 用户说“连接终端消息”时，通过 run_command 在前台执行以下命令，设置 `IsDaemon=false` 和 `WaitMsBeforeAsync=10000`。它向当前终端的 MCP 服务登记收信连接并退出。按宿主提示申请本次执行权限。
 
 ```powershell

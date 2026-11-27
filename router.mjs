@@ -5,6 +5,7 @@ import { exactId, liveLocks, messageText, uuid } from './common.mjs';
 import { readyAgy, sendAgy } from './agy-receiver.mjs';
 import { incomingMessage } from './peer-message.mjs';
 import { firstContact, storedThreads } from './first-contact.mjs';
+import { desktopTargets, deliverDesktop } from './desktop.mjs';
 
 async function loadedCodex(id) {
   let daemon;
@@ -37,11 +38,28 @@ export async function discover(id) {
   }
   return [...records.values()];
 }
+const desktopLoaded = matches => matches.some(m => ['idle','active'].includes(m.status));
+
+export function selectSurface(terminal, desktop, requested = 'auto') {
+  if (requested === 'desktop') return desktop.length ? 'desktop' : null;
+  if (requested === 'terminal') return terminal ? 'terminal' : null;
+  if (requested !== 'auto') throw Error('target_surface 必须是 auto、desktop 或 terminal。');
+  if (terminal?.daemon && desktopLoaded(desktop)) return 'ambiguous';
+  if (desktopLoaded(desktop) || (!terminal && desktop.length)) return 'desktop';
+  return terminal ? 'terminal' : null;
+}
+
 export async function listSessions() {
-  const peers = await discover();
+  const [peers, desktop] = await Promise.all([discover(),desktopTargets()]);
   const standalone = peers.filter(s => s.client === 'codex' && !s.daemon).map(s => s.session_id);
   const stored = await storedThreads(standalone);
-  return Promise.all(peers.map(async ({client, session_id, daemon}) => {
+  const rows = await Promise.all(peers.map(async ({client, session_id, daemon}) => {
+    const candidates = desktop.found.get(session_id) ?? [];
+    if (client === 'codex') {
+      const selected = selectSurface({daemon}, candidates);
+      if (selected === 'ambiguous') return {client, session_id, status:'choose_surface', surfaces:['desktop','terminal']};
+      if (selected === 'desktop') return {client, session_id, surface:'desktop', status:'available'};
+    }
     let status = 'available';
     if (client === 'agy' && !await readyAgy(session_id)) status = 'needs_connection';
     if (client === 'codex' && !daemon && stored.get(session_id) !== 'stored') {
@@ -52,8 +70,13 @@ export async function listSessions() {
       if (check === 'ready') status = 'available';
       if (check === 'incompatible') status = 'xia_incompatible';
     }
-    return {client, session_id, status};
+    return {client, session_id, status, ...(client==='codex' ? {surface:'terminal'} : {})};
   }));
+  const known = new Set(peers.filter(p=>p.client==='codex').map(p=>p.session_id));
+  for (const [session_id,matches] of desktop.found) if (!known.has(session_id)) {
+    rows.push({client:'codex',session_id,surface:'desktop',status:desktopLoaded(matches) ? 'available' : 'desktop_saved'});
+  }
+  return rows;
 }
 async function submitFirst(client, id, text) {
   const result = await firstContact(client, id, text);
@@ -61,17 +84,31 @@ async function submitFirst(client, id, text) {
   if (result === 'unconfirmed') throw Object.assign(new Error('无法确认首次输入是否已提交，请检查目标窗口。'), {deliveryUnknown:true});
   return result === 'submitted';
 }
-export async function sendMessage(sender, target, message) {
+export async function sendMessage(sender, target, message, targetSurface = 'auto') {
   const id = exactId(target);
   const from = exactId(sender.session_id);
   messageText(message);
   if (from === id) throw Error('目标会话与当前会话相同。');
-  const matches = await discover(id);
-  if (!matches.length) throw Error('本机没有找到持有该 ID 的运行中会话。');
-  if (matches.length !== 1) throw Error('多个运行客户端持有同一个 ID，本次未投递。');
+  if (!['auto','desktop','terminal'].includes(targetSurface)) throw Error('无效的 target_surface。');
+  const matches = targetSurface === 'desktop' ? [] : await discover(id);
+  if (matches.length > 1) throw Error('多个运行客户端持有同一个 ID，本次未投递。');
   const [peer] = matches;
   const data = {from, client: sender.client, message, message_id: randomUUID()};
-  const {text} = incomingMessage(data, peer.client);
+  const {text} = incomingMessage(data, peer?.client ?? 'codex');
+  if (!peer || peer.client === 'codex') {
+    const lookup = targetSurface === 'terminal' ? {found:new Map()} : await desktopTargets(id);
+    const desktop = lookup.found.get(id) ?? [];
+    const surface = selectSurface(peer, desktop, targetSurface);
+    if (surface === 'ambiguous') throw Error('桌面端和终端都已加载该会话，请用 target_surface 选择 desktop 或 terminal。');
+    if (surface === 'desktop') {
+      await deliverDesktop(desktop,id,text,data.message_id);
+      return {status:'submitted',message_id:data.message_id,from_session_id:from,to_session_id:id,to_client:'codex',to_surface:'desktop'};
+    }
+    if (!surface) {
+      if (lookup.problem) throw Error('本机没有找到可投递的会话。桌面端查询失败：'+lookup.problem.message);
+      throw Error('本机没有找到可投递的会话。请核对 ID；桌面端首次接入时可在打开的对话中调用 session_info。');
+    }
+  }
   let status = 'submitted';
   if (peer.client === 'cc') {
     const endpoint = resolveClaudeSession(id);
@@ -94,5 +131,6 @@ export async function sendMessage(sender, target, message) {
       if (!await submitFirst('codex', id, text)) throw Error('此独立 Codex 会话尚无对话记录，也未找到可自动接收首条消息的空闲输入框。没有改投其他会话。');
     }
   }
-  return {status, message_id: data.message_id, from_session_id: from, to_session_id: id, to_client: peer.client};
+  return {status, message_id: data.message_id, from_session_id: from, to_session_id: id, to_client: peer.client,
+    ...(peer.client === 'codex' ? {to_surface:'terminal'} : {})};
 }

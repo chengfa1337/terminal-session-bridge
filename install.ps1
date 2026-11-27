@@ -50,7 +50,7 @@ if ($xia) {
         $binDir.Parent.Parent.FullName
     } else { $binDir.FullName }
 }
-foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','xia_first_contact.py','first-contact.mjs','agy-receiver.mjs','router.mjs','mcp.mjs','cli.mjs') {
+foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','xia_first_contact.py','first-contact.mjs','agy-receiver.mjs','desktop.mjs','router.mjs','mcp.mjs','cli.mjs') {
     Install-PluginFile (Join-Path $PSScriptRoot $file) (Join-Path $appDir $file)
 }
 # Already-running 0.2.1 JS checks the truthiness of "xia" before starting
@@ -81,6 +81,8 @@ if ($LASTEXITCODE -eq 0) {
     & $codex mcp add $name -- $node $entry mcp codex
     if ($LASTEXITCODE -ne 0) { throw 'Codex MCP registration failed.' }
 }
+& $python -I -B (Join-Path $PSScriptRoot 'configure-desktop.py') $codex
+if ($LASTEXITCODE -ne 0) { throw 'Codex Desktop MCP configuration failed.' }
 $existing = @((& $agy plugin list --json | Out-String | ConvertFrom-Json)) |
     Where-Object name -eq $name | Select-Object -First 1
 $expectedDir = Join-Path $env:USERPROFILE ".gemini/config/plugins/$name"

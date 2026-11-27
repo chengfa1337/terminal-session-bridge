@@ -1,6 +1,6 @@
 # 终端会话互发
 
-在同一 Windows 用户的 Claude Code（CC）、Codex CLI 和 Antigravity CLI（agy）之间按原生会话 UUID 发消息。三个客户端都提供相同的 MCP 工具。消息附带发送方 ID，接收方可以直接回信。
+在同一 Windows 用户的 Claude Code（CC）、Codex CLI、agy 和 Codex 桌面端之间按原生对话 UUID 发消息。消息附带发送方 ID，接收方可以直接回信。
 
 ## 用法
 
@@ -9,6 +9,7 @@
 | 告诉我当前会话 ID | `session_info` |
 | 列出本机在线终端 | `list_sessions` |
 | 给会话 ［完整 UUID］ 发消息「构建完成」 | `send_message`，参数为 `session_id` 和 `message` |
+| 给 Codex 桌面端对话 ［完整 UUID］ 发消息「构建完成」 | 同一个工具，可指定 `target_surface=desktop` |
 | 向刚才这条消息的发送方回复「收到」 | 使用来信标出的回信会话 ID |
 | 让 agy 和 GPT 协作完成订单页 | 启用 `fullstack-collab`，agy 做前端，GPT（Codex）做后端，先约定接口再联调。点名 CC 时，它可接手任一端的模块。 |
 
@@ -21,6 +22,12 @@ CC 可以通过原生收件通道接收第一条消息，连接共享服务的 C
 正在编辑草稿、等待审批或无法核实目标时，插件会保留窗口内容。在其他终端中，独立 Codex 尚未建立记录且没有首条输入通道时，列表显示 `first_contact_unavailable`。无法确认状态时显示 `readiness_unknown`。首次输入结果不确定时，先检查目标窗口再重发。
 
 Xia 中的空白 agy 以跨终端来信开始首轮时，会直接处理来信。需要在 agy 正忙时也接收后续来信，可以通过“连接终端消息”启用原生收信连接。
+
+### Codex 桌面端
+
+保持 Codex 桌面应用运行。CC、agy 和 Codex 都能向同一个桌面对话发信。已知 ID 可直接发送，即使该对话没有出现在最近列表里。回执中的 `to_surface: desktop` 表示桌面应用接受了消息。桌面应用使用宿主提供的本机接口和真实对话上下文登记。首次接入或重启后若找不到桌面端，在打开的桌面对话里调用一次 `session_info` 即可刷新；安装前已启动的桌面应用可能需要重新打开才能加载 MCP 配置。已安装原 Claude–Codex 协作桥的用户也可复用其有效登记。
+
+`list_sessions` 区分 `surface: terminal` 和 `surface: desktop`。`desktop_saved` 表示桌面应用可继续的历史对话。如果终端和桌面同时加载同一 ID，发送时用 `target_surface` 指定 `desktop` 或 `terminal`。投递结果不确定时先检查目标对话，避免重复发送。
 
 Xia 在同一安装根目录内升级时，插件根据当前用户的本机管道查出正在运行的守护进程，再使用它同目录的 `Xia-ctl.exe`。同一安装下旧窗口可以继续使用旧版启动器。普通升级无需重装插件，移动安装根目录后可重新运行安装器。协议仍需兼容 v5 的受保护输入接口。
 
@@ -61,6 +68,6 @@ CC 和 Codex 的底层传输代码来自 KeeVeeG 的 MIT 许可项目，在 `ven
 运行本功能的定向测试
 
 ```powershell
-node --test tests/session-id.test.mjs tests/agy-delivery.test.mjs tests/first-contact.test.mjs
+node --test tests/session-id.test.mjs tests/agy-delivery.test.mjs tests/first-contact.test.mjs tests/desktop.test.mjs
 python -B tests/test_first_contact.py
 ```
