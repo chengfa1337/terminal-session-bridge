@@ -25,6 +25,10 @@ class Unconfirmed(Exception):
     pass
 
 
+class Incompatible(Exception):
+    pass
+
+
 def require(condition):
     if not condition:
         raise Unavailable()
@@ -86,22 +90,78 @@ def read_frame(pipe):
     return io.BytesIO(read_exact(pipe, size))
 
 
+def pipe_server_pid(pipe):
+    actual = win.DWORD()
+    get_pid = ctypes.windll.kernel32.GetNamedPipeServerProcessId
+    require(get_pid(win.HANDLE(msvcrt.get_osfhandle(pipe.fileno())), ctypes.byref(actual)))
+    return actual.value
+
+
+def process_image(pid):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [win.DWORD, win.BOOL, win.DWORD]
+    kernel.OpenProcess.restype = win.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [win.HANDLE, win.DWORD, win.LPWSTR, ctypes.POINTER(win.DWORD)]
+    kernel.CloseHandle.argtypes = [win.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    require(handle)
+    try:
+        size = win.DWORD(32768)
+        buf = ctypes.create_unicode_buffer(size.value)
+        require(kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)))
+        return Path(buf.value)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def install_root(exe):
+    require(exe.is_absolute())
+    folder = exe.resolve().parent
+    return folder.parent.parent if folder.parent.name.lower() == 'versions' else folder
+
+
+def configured_root(config):
+    if config.get('xiaRoot'):
+        root = Path(config['xiaRoot'])
+        require(root.is_absolute())
+        return root.resolve()
+    # Migration from 0.2.1: the recorded release need no longer exist.
+    old = Path(config.get('xia') or os.environ.get('XIA_CTL') or '')
+    require(old.name.lower() == 'xia-ctl.exe')
+    return install_root(old)
+
+
+def live_controller(root, daemon):
+    daemon = daemon.resolve(strict=True)
+    require(daemon.name.lower() == 'xia-daemon.exe' and install_root(daemon) == root)
+    ctl = daemon.with_name('Xia-ctl.exe').resolve(strict=True)
+    require(ctl.parent == daemon.parent and ctl.name.lower() == 'xia-ctl.exe' and ctl.is_file())
+    return ctl
+
+
+def trusted_wrapper(path, ctl):
+    wrapper = Path(path)
+    return (wrapper.is_absolute() and wrapper.name.lower() == 'xia-ctl.exe'
+            and wrapper.resolve().name.lower() == 'xia-ctl.exe'
+            and install_root(wrapper) == install_root(ctl))
+
+
 class GuardedComposer:
     """Xia protocol v5, feature 11. Only use its version-checked input requests."""
     def __init__(self, pipe, daemon_pid, row):
         self.pipe = pipe
         self.row = row
         self.seq = 0
-        actual = ctypes.c_ulong()
-        get_pid = ctypes.windll.kernel32.GetNamedPipeServerProcessId
-        if not get_pid(ctypes.c_void_p(msvcrt.get_osfhandle(pipe.fileno())), ctypes.byref(actual)):
-            raise Unavailable()
-        require(actual.value == daemon_pid)
+        require(pipe_server_pid(pipe) == daemon_pid)
         write_frame(pipe, b'\0' + number(5) + blob(b'terminal-session-bridge') + number(os.getpid()))
         welcome = read_frame(pipe)
-        require(read_number(welcome) == 0 and read_number(welcome) == 5)
+        require(read_number(welcome) == 0)
+        if read_number(welcome) != 5:
+            raise Incompatible()
         features = re.search(r'\(features (\d+)\)', read_string(welcome))
-        require(features and int(features[1]) >= 11 and read_number(welcome) == daemon_pid)
+        if not features or int(features[1]) < 11:
+            raise Incompatible()
+        require(read_number(welcome) == daemon_pid)
         target = number(row['id']) + blob(row['uid'].encode()) + number(row['root_pid'])
         self.stamp, self.revision = self._request(19, target)  # PrepareInput
         require(self.revision == row['input_revision'])
@@ -182,7 +242,7 @@ def dedicated_process(row, ctl):
           "if($c.ParentProcessId -eq $r.ProcessId -and $r.CommandLine -match "
           r"""'^\s*(?:"[^"]+"|\S+)\s+inline-launch\s' ){ $r.ExecutablePath }""")
     name = run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps]).strip()
-    return bool(name) and os.path.normcase(name) == os.path.normcase(str(ctl))
+    return bool(name) and trusted_wrapper(name, ctl)
 
 
 def composer(ctl, sid, thread_id, client):
@@ -226,9 +286,8 @@ def target(ctl, owner, client):
 
 
 def first_contact(config, client, thread_id, message, newborn_pid=None):
-    ctl = Path(config.get('xia') or os.environ.get('XIA_CTL') or '')
+    root = configured_root(config)
     sid = config.get('windowsSid') or ''
-    require(ctl.is_absolute() and ctl.name.lower() == 'xia-ctl.exe' and ctl.is_file())
     require(re.fullmatch(r'S-1-(?:\d+-)+\d+', sid))
     require(not os.environ.get('XIA_PIPE') and not os.environ.get('HORIZYN_WIN_PIPE'))
     if newborn_pid is None:
@@ -252,9 +311,14 @@ def first_contact(config, client, thread_id, message, newborn_pid=None):
             return 'existing'
         if not plain_agy_launch(owner):
             return 'existing'
-    daemon_pid, row = target(ctl, owner, client)
     pipe_name = '\\\\.\\pipe\\Xia-' + sid + '-p5'
     with open(pipe_name, 'r+b', buffering=0) as pipe:
+        # Query the server of this very connection. Cached paths, environment
+        # variables and the newest-looking directory are not a live identity.
+        server_pid = pipe_server_pid(pipe)
+        ctl = live_controller(root, process_image(server_pid))
+        daemon_pid, row = target(ctl, owner, client)
+        require(daemon_pid == server_pid)
         guard = GuardedComposer(pipe, daemon_pid, row)
         draft, at_start = composer(ctl, row['id'], thread_id, client)
         placeholders = ('', 'Ask Codex to do anything') if client == 'codex' else (
@@ -315,6 +379,8 @@ if __name__ == '__main__':
             result = first_contact(config, client, str(uuid.UUID(address)), native_message)
     except Unconfirmed:
         result = 'unconfirmed'
+    except Incompatible:
+        result = 'incompatible'
     except Exception:
         result = 'unavailable'
     print(json.dumps(result))

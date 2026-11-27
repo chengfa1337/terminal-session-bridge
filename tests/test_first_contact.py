@@ -13,6 +13,39 @@ ID = '12345678-1234-1234-1234-123456789abc'
 
 
 class ComposerTests(unittest.TestCase):
+    def test_live_release_wins_even_if_the_pinned_release_is_gone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'Xia'
+            versions = root / 'versions'
+            old = versions / 'old' / 'Xia-ctl.exe'
+            current = versions / 'running'
+            unused = versions / 'newer-on-disk'
+            for folder in [old.parent, current, unused]:
+                folder.mkdir(parents=True)
+                (folder / 'Xia-ctl.exe').touch()
+                (folder / 'Xia-daemon.exe').touch()
+            for config in [{'xia':str(old)}, {'xiaRoot':str(root)}]:
+                ctl = bridge.live_controller(bridge.configured_root(config), current / 'Xia-daemon.exe')
+                self.assertEqual(ctl, current / 'Xia-ctl.exe')
+                self.assertTrue(bridge.trusted_wrapper(str(old), ctl))
+                self.assertFalse(bridge.trusted_wrapper(str(Path(tmp)/'foreign'/'Xia-ctl.exe'), ctl))
+            old.unlink()
+            self.assertEqual(bridge.live_controller(bridge.configured_root({'xia':str(old)}),
+                                                    current/'Xia-daemon.exe'), current/'Xia-ctl.exe')
+            with self.assertRaises(bridge.Unavailable):
+                bridge.live_controller(Path(tmp)/'foreign', current/'Xia-daemon.exe')
+
+    def test_portable_install_is_confined_to_selected_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            daemon = root / 'Xia-daemon.exe'
+            ctl = root / 'Xia-ctl.exe'
+            daemon.touch()
+            ctl.touch()
+            self.assertEqual(bridge.live_controller(root, daemon), ctl)
+            with self.assertRaises(bridge.Unavailable):
+                bridge.live_controller(root, ctl)
+
     def screen(self, client, rows, cursor, col=2, **extra):
         metadata = dict(cursor_visible=True, cursor_row=cursor, cursor_col=col,
                         display_offset=0, **extra)

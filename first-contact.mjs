@@ -52,12 +52,12 @@ export async function firstContact(client, id, text = null) {
   let config;
   try { config = JSON.parse(readFileSync(join(root,'runtime.json'),'utf8').replace(/^\uFEFF/,'')); }
   catch (error) { if (error.code === 'ENOENT') return 'unavailable'; throw error; }
-  if (!config.xia && !process.env.XIA_CTL) return 'unavailable';
+  if (!config.xiaRoot && !config.xia && !process.env.XIA_CTL) return 'unavailable';
   return new Promise(resolve => {
     const child = execFile(config.python, ['-I','-B',join(root,'xia_first_contact.py'),client,String(id)],
       {windowsHide:true,timeout:15000,maxBuffer:4096}, (error, stdout) => {
         if (!error) {
-          try { const state = JSON.parse(stdout); if (['ready','initialized','existing','submitted','unavailable','unconfirmed'].includes(state)) return resolve(state); }
+          try { const state = JSON.parse(stdout); if (['ready','initialized','existing','submitted','unavailable','unconfirmed','incompatible'].includes(state)) return resolve(state); }
           catch { /* Unknown after a possible write. */ }
         }
         resolve((text === null && client !== 'init-agy') || error?.code === 'ENOENT' ? 'unavailable' : 'unconfirmed');

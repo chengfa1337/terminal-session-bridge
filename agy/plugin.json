@@ -1,6 +1,6 @@
 {
   "name": "terminal-session-bridge",
   "displayName": "终端会话互发",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "使用原生会话 ID 在本机 Claude Code、Codex 和 Antigravity 终端间发消息、接收消息和回信。"
 }

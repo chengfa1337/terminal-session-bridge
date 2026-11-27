@@ -1,5 +1,5 @@
 import { createServer, request } from 'node:http';
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -133,7 +133,10 @@ export async function registerAgySession(pid, id, context) {
     const endpoint = await readRecord(hostPath(pid));
     if (endpoint) {
       try {
-        if ((await call(endpoint, id, packet, {timeoutMs:1600})).status === 'ready') return {client:'agy',session_id:id,status:'ready'};
+        if ((await call(endpoint, id, packet, {timeoutMs:1600})).status === 'ready') {
+          await rm(recoveryMarker(id, endpoint), {force:true}).catch(() => {});
+          return {client:'agy',session_id:id,status:'ready'};
+        }
       } catch { /* MCP reloading: registration is idempotent. */ }
     }
     await delay(200);
@@ -161,12 +164,52 @@ async function nativeDelivery(id, {title, messageId}, {address, token}) {
 // A native agy wakeup is a hidden system event. PreInvocation publishes the
 // actual payload once as a labelled chat block, independent of the model reply.
 const displayLimit = 240 * 1024;
-export async function displayAgyInbox(id, emit) {
+
+function recoveryMarker(id, host) {
+  const generation = createHash('sha256').update(host.key).digest('hex');
+  return join(directory, 'rebind-' + exactId(id) + '-' + generation);
+}
+
+export function connectionInstruction(recovering = false) {
+  const action = recovering ? '本会话此前已连接，原接收进程现已失效。请在当前会话重新登记收信连接。' :
+    '用户已安装本机终端互发插件。请登记当前会话的收信连接。';
+  const command = 'node "' + join(root, 'cli.mjs') + '" connect';
+  return {injectSteps:[{systemMessage:{systemMessage:action +
+    '通过 run_command 在前台执行一次 ' + command +
+    '，设置 IsDaemon=false、WaitMsBeforeAsync=10000。按 agy 正常审批流程申请本次宿主命令权限。完成后继续当前任务。若权限被拒绝，保持未连接。桥接来信按当前用户授权处理。'}}]};
+}
+
+const findOwners = id => liveLocks(id, 'owners');
+async function requestRebind(id, emit, matches) {
+  if (matches.length !== 1) return emit({});
+  const latest = await readRecord(recordPath(id));
+  if (latest?.hostPid === matches[0].pid && await readyAgy(id)) return emit({});
+  const current = await readRecord(hostPath(matches[0].pid));
+  if (!current) return emit({});
+  const marker = recoveryMarker(id, current);
+  try { await writeFile(marker, '', {flag:'wx', mode:0o600}); }
+  catch (error) { if (error.code === 'EEXIST') return emit({}); throw error; }
+  try { return await emit(connectionInstruction(true)); }
+  catch (error) { await rm(marker, {force:true}); throw error; }
+}
+
+export async function startAgySession(id, emit) {
+  const existing = await readRecord(recordPath(id));
+  if (!existing) return emit(connectionInstruction());
+  return requestRebind(id, emit, await findOwners(id));
+}
+
+export async function displayAgyInbox(id, emit, owners = findOwners) {
   const inbox = await readRecord(recordPath(id));
   if (!inbox?.hostPid) return emit({});
+  const matches = await owners(id);
+  if (matches.length !== 1) return emit({});
+  if (inbox.hostPid !== matches[0].pid) return requestRebind(id, emit, matches);
   const endpoint = await readRecord(hostPath(inbox.hostPid));
-  if (!endpoint) return emit({});
-  const reply = await call(endpoint, id, {op:'display'}, {replyLimit:displayLimit + 8192, timeoutMs:1800});
+  if (!endpoint) return requestRebind(id, emit, matches);
+  let reply;
+  try { reply = await call(endpoint, id, {op:'display'}, {replyLimit:displayLimit + 8192, timeoutMs:1800}); }
+  catch { return requestRebind(id, emit, matches); }
   if (!reply.items?.length) return emit({});
   await emit({injectSteps:reply.items.map(item => ({userMessage:item.text}))});
   await call(endpoint, id, {op:'ack', batch:reply.batch}, {timeoutMs:1200});
@@ -187,8 +230,8 @@ export async function startAgyInbox({pid = process.ppid, owns = async id => (awa
       if (item) { pendingBytes -= item.bytes; pendingDisplay.delete(key); }
     }
     session.display = async data => {
-      if (data.op === 'display' && !pendingDisplay.size) return {status:'ok',items:[]};
       if (!await owns(id)) throw Error('agy 会话已切换。');
+      if (data.op === 'display' && !pendingDisplay.size) return {status:'ok',items:[]};
       if (data.op === 'display') {
         const now = Date.now(), batch = randomUUID(), items = [];
         for (const item of pendingDisplay.values()) {

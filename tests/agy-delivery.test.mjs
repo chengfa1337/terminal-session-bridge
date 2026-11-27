@@ -72,7 +72,7 @@ test('前台登记退出后由 MCP 宿主收信，验证归属、原生标题和
     const display = launch(process.execPath, ['--input-type=module','-e', `
       import {displayAgyInbox} from './agy-receiver.mjs';
       for(let i=0;i<2;i++) await displayAgyInbox(process.env.ANTIGRAVITY_CONVERSATION_ID,
-        async output => console.log(JSON.stringify(output)));`]);
+        async output => console.log(JSON.stringify(output)), async()=>[{pid:1001}]);`]);
     assert.deepEqual(JSON.parse(await display.next()), {injectSteps:[
       {userMessage:title.slice('--title='.length)+'\n\n'+message+'\n\n回信会话 '+source}
     ]});
@@ -85,6 +85,27 @@ test('前台登记退出后由 MCP 宿主收信，验证归属、原生标题和
     host.child.stdin.end(); await procs[1].closed;
     mcp.child.stdin.write(JSON.stringify({...input,id:3})+'\n');
     assert.match(JSON.parse(await mcp.next()).result.content[0].text, /没有接入/);
+    // The same native UUID is now owned by a new CLI/MCP process. Neither the
+    // old port nor the native token should be reused for the new registration.
+    const replacement = launch(process.execPath, ['--input-type=module','-e', `
+      import {startAgyInbox} from './agy-receiver.mjs';
+      const close=await startAgyInbox({pid:1002,owns:async id=>id===process.env.ANTIGRAVITY_CONVERSATION_ID});
+      process.stdin.resume(); process.stdin.on('end', close); console.log('listening');`]);
+    assert.equal(await replacement.next(), 'listening');
+    const recovery = launch(process.execPath, ['--input-type=module','-e', `
+      import {displayAgyInbox,registerAgySession} from './agy-receiver.mjs';
+      const id=process.env.ANTIGRAVITY_CONVERSATION_ID;
+      const display=()=>displayAgyInbox(id, v=>console.log(JSON.stringify(v)),async()=>[{pid:1002}]);
+      await Promise.all([display(),display()]);
+      await registerAgySession(1002,id,{address:'127.0.0.1:12345',token:'replacement-test-only'});
+      await display();`]);
+    const attempts=[JSON.parse(await recovery.next()),JSON.parse(await recovery.next())];
+    assert.equal(attempts.filter(v => v.injectSteps).length, 1);
+    assert.match(attempts.find(v=>v.injectSteps).injectSteps[0].systemMessage.systemMessage, /connect/);
+    assert.deepEqual(JSON.parse(await recovery.next()), {});
+    mcp.child.stdin.write(JSON.stringify({...input,id:4})+'\n');
+    const rebound=JSON.parse(await mcp.next()).result;
+    assert.equal(JSON.parse(rebound.content[0].text).status, 'submitted');
     holder.child.stdin.end();
     await procs[0].closed;
     mcp.child.stdin.write(JSON.stringify({...input, id:2})+'\n');

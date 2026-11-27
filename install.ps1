@@ -8,15 +8,18 @@ $appDir = Join-Path $env:USERPROFILE '.local/share/terminal-session-bridge/app'
 $entry = Join-Path $appDir 'cli.mjs'
 $pluginDir = Join-Path $PSScriptRoot 'agy'
 $name = 'terminal-session-bridge'
+function Publish-PluginFile([string]$stage, [string]$destination) {
+    if ([IO.File]::Exists($destination)) {
+        [IO.File]::Replace($stage, $destination, [NullString]::Value)
+    } else { [IO.File]::Move($stage, $destination) }
+}
 function Install-PluginFile([string]$source, [string]$destination) {
     $parent = Split-Path -Parent $destination
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
     $stage = Join-Path $parent ([guid]::NewGuid().ToString() + '.tmp')
     try {
         [IO.File]::Copy($source, $stage)
-        if ([IO.File]::Exists($destination)) {
-            [IO.File]::Replace($stage, $destination, [NullString]::Value)
-        } else { [IO.File]::Move($stage, $destination) }
+        Publish-PluginFile $stage $destination
     } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
 }
 & $node -e "const [a,b]=process.versions.node.split('.').map(Number); process.exit(a>22 || a===22 && b>=13 ? 0:1)"
@@ -40,10 +43,24 @@ if (-not $xia) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { $xia = $candidate }
     }
 }
-@{python=$python; agy=$agy; windowsSid=$sid; xia=$xia} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
+$xiaRoot = Join-Path $env:LOCALAPPDATA 'Programs/Xia'
+if ($xia) {
+    $binDir = [IO.FileInfo]::new($xia).Directory
+    $xiaRoot = if ($binDir.Parent -and $binDir.Parent.Name -eq 'versions') {
+        $binDir.Parent.Parent.FullName
+    } else { $binDir.FullName }
+}
 foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','xia_first_contact.py','first-contact.mjs','agy-receiver.mjs','router.mjs','mcp.mjs','cli.mjs') {
     Install-PluginFile (Join-Path $PSScriptRoot $file) (Join-Path $appDir $file)
 }
+# Already-running 0.2.1 JS checks the truthiness of "xia" before starting
+# the Python adapter. Keep that signal, without recording a release path.
+$settings = @{python=$python; agy=$agy; windowsSid=$sid; xiaRoot=$xiaRoot; xia=$true}
+$stage = Join-Path $appDir ([guid]::NewGuid().ToString() + '.tmp')
+try {
+    [IO.File]::WriteAllText($stage, ($settings | ConvertTo-Json -Compress))
+    Publish-PluginFile $stage (Join-Path $appDir 'runtime.json')
+} finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vendor') -Destination $appDir -Recurse -Force
 $ccState = & $cc mcp get $name 2>$null | Out-String
 if ($LASTEXITCODE -eq 0) {

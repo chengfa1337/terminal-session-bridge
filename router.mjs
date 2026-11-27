@@ -43,15 +43,21 @@ export async function listSessions() {
   const stored = await storedThreads(standalone);
   return Promise.all(peers.map(async ({client, session_id, daemon}) => {
     let status = 'available';
-    if (client === 'agy' && !await readyAgy(session_id) && await firstContact('agy', session_id) !== 'ready') status = 'needs_connection';
-    if (client === 'codex' && !daemon && stored.get(session_id) !== 'stored' && await firstContact('codex', session_id) !== 'ready') {
+    if (client === 'agy' && !await readyAgy(session_id)) status = 'needs_connection';
+    if (client === 'codex' && !daemon && stored.get(session_id) !== 'stored') {
       status = stored.get(session_id) === 'missing' ? 'first_contact_unavailable' : 'readiness_unknown';
+    }
+    if (status !== 'available') {
+      const check = await firstContact(client, session_id);
+      if (check === 'ready') status = 'available';
+      if (check === 'incompatible') status = 'xia_incompatible';
     }
     return {client, session_id, status};
   }));
 }
 async function submitFirst(client, id, text) {
   const result = await firstContact(client, id, text);
+  if (result === 'incompatible') throw Error('当前 Xia 通信协议不兼容。此适配器支持协议 v5、功能级别 11 及以上。');
   if (result === 'unconfirmed') throw Object.assign(new Error('无法确认首次输入是否已提交，请检查目标窗口。'), {deliveryUnknown:true});
   return result === 'submitted';
 }
