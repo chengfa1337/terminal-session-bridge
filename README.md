@@ -10,6 +10,7 @@
 | 列出本机在线终端 | `list_sessions` |
 | 给会话 ［完整 UUID］ 发消息「构建完成」 | `send_message`，参数为 `session_id` 和 `message` |
 | 向刚才这条消息的发送方回复「收到」 | 使用该条来信的 `from_session_id` |
+| 让 agy 和 GPT 协作完成订单页 | 启用 `fullstack-collab`，agy 做前端，GPT（Codex）做后端，先约定接口再联调。点名 CC 时，它可接手任一端的模块。 |
 
 agy 在新会话的首轮请求启动一个由自身管理的接收任务。已有会话或列表中显示 `needs_connection` 的会话，可以在该 agy 终端说 **“连接终端消息”**。状态变为 `available` 后即可在空闲时收信。若客户端询问本次工具或接收任务的执行权限，请按需要选择。安装前已打开的终端若看不到工具，可重新打开并恢复原会话。
 

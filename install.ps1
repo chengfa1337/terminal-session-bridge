@@ -8,6 +8,17 @@ $appDir = Join-Path $env:USERPROFILE '.local/share/terminal-session-bridge/app'
 $entry = Join-Path $appDir 'cli.mjs'
 $pluginDir = Join-Path $PSScriptRoot 'agy'
 $name = 'terminal-session-bridge'
+function Install-PluginFile([string]$source, [string]$destination) {
+    $parent = Split-Path -Parent $destination
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    $stage = Join-Path $parent ([guid]::NewGuid().ToString() + '.tmp')
+    try {
+        [IO.File]::Copy($source, $stage)
+        if ([IO.File]::Exists($destination)) {
+            [IO.File]::Replace($stage, $destination, [NullString]::Value)
+        } else { [IO.File]::Move($stage, $destination) }
+    } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
+}
 & $node -e "const [a,b]=process.versions.node.split('.').map(Number); process.exit(a>22 || a===22 && b>=13 ? 0:1)"
 if ($LASTEXITCODE -ne 0) { throw 'Node.js 22.13+ required.' }
 & $agy plugin validate --strict $pluginDir
@@ -53,19 +64,17 @@ if ($existing -and [IO.Path]::GetFullPath($existing.path) -eq [IO.Path]::GetFull
     # Replace individual files without renaming the directory or stopping agy.
     foreach ($file in Get-ChildItem -LiteralPath $pluginDir -Recurse -File) {
         $relative = $file.FullName.Substring($pluginDir.Length + 1)
-        $destination = Join-Path $expectedDir $relative
-        $parent = Split-Path -Parent $destination
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-        $stage = Join-Path $parent ([guid]::NewGuid().ToString() + '.tmp')
-        try {
-            [IO.File]::Copy($file.FullName, $stage)
-            if ([IO.File]::Exists($destination)) {
-                [IO.File]::Replace($stage, $destination, [NullString]::Value)
-            } else { [IO.File]::Move($stage, $destination) }
-        } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
+        Install-PluginFile $file.FullName (Join-Path $expectedDir $relative)
     }
     & $agy plugin validate --strict $expectedDir
 } else {
     & $agy plugin install $pluginDir
 }
 if ($LASTEXITCODE -ne 0) { throw 'agy plugin installation failed.' }
+
+$claudeRoot = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
+$codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+$skillPath = 'skills/fullstack-collab/SKILL.md'
+foreach ($clientRoot in @($claudeRoot, $codexRoot)) {
+    Install-PluginFile (Join-Path $pluginDir $skillPath) (Join-Path $clientRoot $skillPath)
+}
