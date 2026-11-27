@@ -1,0 +1,8 @@
+{
+  "terminal-session-bridge": {
+    "enabled": true,
+    "SessionStart": [
+      {"type": "command", "command": "node ./startup.mjs", "timeout": 5}
+    ]
+  }
+}

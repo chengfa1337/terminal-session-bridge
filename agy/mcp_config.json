@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "relay": { "command": "node", "args": ["${PLUGIN_ROOT}/host.mjs"] }
+  }
+}

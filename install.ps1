@@ -1,0 +1,71 @@
+$ErrorActionPreference = 'Stop'
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+$python = (Get-Command python.exe -ErrorAction Stop).Source
+$cc = (Get-Command claude.exe -ErrorAction Stop).Source
+$codex = (Get-Command codex.exe -ErrorAction Stop).Source
+$agy = (Get-Command agy.exe -ErrorAction Stop).Source
+$appDir = Join-Path $env:USERPROFILE '.local/share/terminal-session-bridge/app'
+$entry = Join-Path $appDir 'cli.mjs'
+$pluginDir = Join-Path $PSScriptRoot 'agy'
+$name = 'terminal-session-bridge'
+& $node -e "const [a,b]=process.versions.node.split('.').map(Number); process.exit(a>22 || a===22 && b>=13 ? 0:1)"
+if ($LASTEXITCODE -ne 0) { throw 'Node.js 22.13+ required.' }
+& $agy plugin validate --strict $pluginDir
+if ($LASTEXITCODE -ne 0) { throw 'agy plugin validation failed.' }
+New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+$receiverDir = Join-Path (Split-Path -Parent $appDir) 'receivers'
+New-Item -ItemType Directory -Path $receiverDir -Force | Out-Null
+# Keep per-instance keys within the installing user's profile even when its
+# parent has extra inherited read access (for example a sandbox group).
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls.exe $receiverDir '/inheritance:r' '/grant:r' ("*" + $sid + ':(OI)(CI)F') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot protect the local receiver keys.' }
+@{python=$python} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
+foreach ($file in 'package.json','cli.mjs','common.mjs','router.mjs','mcp.mjs','agy-receiver.mjs','live_sessions.py') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $appDir -Force
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vendor') -Destination $appDir -Recurse -Force
+$ccState = & $cc mcp get $name 2>$null | Out-String
+if ($LASTEXITCODE -eq 0) {
+    if (-not $ccState.Contains($entry) -or -not $ccState.Contains($node) -or -not $ccState.Contains('mcp cc')) {
+        throw 'A different Claude MCP server already uses this name.'
+    }
+} else {
+    & $cc mcp add --scope user $name -- $node $entry mcp cc
+    if ($LASTEXITCODE -ne 0) { throw 'Claude MCP registration failed.' }
+}
+$codexState = & $codex mcp get $name --json 2>$null | Out-String
+if ($LASTEXITCODE -eq 0) {
+    $transport = ($codexState | ConvertFrom-Json).transport
+    if ($transport.command -ne $node -or ($transport.args -join '|') -ne (@($entry,'mcp','codex') -join '|')) {
+        throw 'A different Codex MCP server already uses this name.'
+    }
+} else {
+    & $codex mcp add $name -- $node $entry mcp codex
+    if ($LASTEXITCODE -ne 0) { throw 'Codex MCP registration failed.' }
+}
+$existing = @((& $agy plugin list --json | Out-String | ConvertFrom-Json)) |
+    Where-Object name -eq $name | Select-Object -First 1
+$expectedDir = Join-Path $env:USERPROFILE ".gemini/config/plugins/$name"
+if ($existing -and [IO.Path]::GetFullPath($existing.path) -eq [IO.Path]::GetFullPath($expectedDir) -and
+    (Test-Path -LiteralPath (Join-Path $expectedDir 'host.mjs'))) {
+    # A live plugin MCP process holds its working directory open on Windows.
+    # Replace individual files without renaming the directory or stopping agy.
+    foreach ($file in Get-ChildItem -LiteralPath $pluginDir -Recurse -File) {
+        $relative = $file.FullName.Substring($pluginDir.Length + 1)
+        $destination = Join-Path $expectedDir $relative
+        $parent = Split-Path -Parent $destination
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        $stage = Join-Path $parent ([guid]::NewGuid().ToString() + '.tmp')
+        try {
+            [IO.File]::Copy($file.FullName, $stage)
+            if ([IO.File]::Exists($destination)) {
+                [IO.File]::Replace($stage, $destination, [NullString]::Value)
+            } else { [IO.File]::Move($stage, $destination) }
+        } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
+    }
+    & $agy plugin validate --strict $expectedDir
+} else {
+    & $agy plugin install $pluginDir
+}
+if ($LASTEXITCODE -ne 0) { throw 'agy plugin installation failed.' }
