@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { discoverClaudeSessions, resolveClaudeSession, sendToClaude } from './vendor/claude-sessions.mjs';
 import { openDaemon, DaemonUnavailableError, queueToTerminalThread, sendToTerminalThread } from './vendor/codex-daemon.mjs';
 import { exactId, liveLocks, messageText, uuid } from './common.mjs';
-import { formatPeer, readyAgy, sendAgy } from './agy-receiver.mjs';
+import { readyAgy, sendAgy } from './agy-receiver.mjs';
+import { incomingMessage } from './peer-message.mjs';
 
 async function loadedCodex(id) {
   let daemon;
@@ -50,7 +51,7 @@ export async function sendMessage(sender, target, message) {
   if (matches.length !== 1) throw Error('多个运行客户端持有同一个 ID，本次未投递。');
   const [peer] = matches;
   const data = {from, client: sender.client, message, message_id: randomUUID()};
-  const text = formatPeer(data);
+  const {text} = incomingMessage(data, peer.client);
   let status = 'submitted';
   if (peer.client === 'cc') {
     const endpoint = resolveClaudeSession(id);

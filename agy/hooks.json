@@ -3,6 +3,9 @@
     "enabled": true,
     "SessionStart": [
       {"type": "command", "command": "node ./startup.mjs", "timeout": 5}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "node ./display.mjs", "timeout": 6}
     ]
   }
 }

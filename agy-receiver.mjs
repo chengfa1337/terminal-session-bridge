@@ -4,10 +4,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { exec, exactId, liveLocks, messageText } from './common.mjs';
+import { exec, exactId, liveLocks, root } from './common.mjs';
+import { incomingMessage } from './peer-message.mjs';
 
 const directory = join(homedir(), '.local', 'share', 'terminal-session-bridge', 'receivers');
 const recordPath = id => join(directory, exactId(id) + '.json');
+const hostPath = pid => {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw Error('无效的 agy 宿主。');
+  return join(directory, 'host-' + pid + '.json');
+};
 
 export function agyIdentity() {
   const e = process.env;
@@ -16,12 +21,20 @@ export function agyIdentity() {
   }
   return exactId(e.ANTIGRAVITY_CONVERSATION_ID);
 }
-async function readRecord(id) {
+async function readRecord(file) {
   try {
-    const r = JSON.parse(await readFile(recordPath(id), 'utf8'));
+    const r = JSON.parse(await readFile(file, 'utf8'));
     if (Number.isInteger(r.port) && r.port > 0 && r.port <= 65535 && /^[a-f\d]{64}$/.test(r.key)) return r;
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return null;
+}
+async function publish(file, record) {
+  await mkdir(directory, {recursive: true, mode: 0o700});
+  const stage = join(directory, randomUUID() + '.tmp');
+  try {
+    await writeFile(stage, JSON.stringify(record), {mode: 0o600, flag: 'wx'});
+    await rename(stage, file);
+  } finally { await rm(stage, {force: true}); }
 }
 // Loopback ports can be reassigned after a crash. Authenticate and seal each
 // request and receipt with the per-instance key before trusting either peer.
@@ -47,28 +60,28 @@ async function readFrame(stream, limit) {
   }
   return Buffer.concat(chunks);
 }
-async function call(r, id, data) {
+async function call(r, id, data, {timeoutMs = data ? 20000 : 1500, replyLimit = 4096} = {}) {
   const nonce = randomUUID();
   const frame = seal(r.key, {session_id: exactId(id), nonce, at: Date.now(), data});
   const res = await new Promise((resolve, reject) => {
     const req = request({hostname: '127.0.0.1', port: r.port, path: '/', method: 'POST', agent: false,
-      signal: AbortSignal.timeout(data ? 20000 : 1500)}, resolve);
+      signal: AbortSignal.timeout(timeoutMs)}, resolve);
     req.on('error', reject);
     req.end(frame);
   });
-  const response = await readFrame(res, 4096);
+  const response = await readFrame(res, replyLimit);
   if (res.statusCode !== 200) throw Error('agy 接收端拒绝了请求。');
   const result = open(r.key, response);
   if (result.session_id !== id || result.nonce !== nonce) throw Error('agy 回执与请求不一致。');
   return result;
 }
 export async function readyAgy(id) {
-  const r = await readRecord(id);
+  const r = await readRecord(recordPath(id));
   if (!r) return false;
   try { return (await call(r, id)).status === 'ready'; } catch { return false; }
 }
 export async function sendAgy(id, data) {
-  const r = await readRecord(id);
+  const r = await readRecord(recordPath(id));
   if (!r || !await readyAgy(id)) throw Error('此 agy 会话还没有接入。请在该会话中说“连接终端消息”，然后再发送。');
   try {
     const result = await call(r, id, data);
@@ -78,12 +91,9 @@ export async function sendAgy(id, data) {
     throw Error('agy 投递未获确认。请先检查目标会话，再决定是否重发。');
   }
 }
-const isLive = async id => (await liveLocks(id)).some(s => s.client === 'agy');
-export async function serveAgy() {
-  const id = agyIdentity();
-  if (!await isLive(id)) throw Error('agy 会话未持有运行锁。');
-  const ready = () => console.log(JSON.stringify({client: 'agy', session_id: id, status: 'ready'}));
-  if (await readyAgy(id)) { ready(); return; }
+// Registration and delivery use separate keys and ports. A sender holding an
+// inbox key can only deliver messages. The native token never goes to disk.
+async function listen(handle) {
   const secret = randomBytes(32).toString('hex');
   const used = new Map();
   const server = createServer(async (req, res) => {
@@ -91,46 +101,138 @@ export async function serveAgy() {
     try {
       const {session_id, nonce, at, data} = open(secret, await readFrame(req, 100000));
       const now = Date.now();
-      if (id !== session_id || !Number.isSafeInteger(at) || Math.abs(at - now) > 30000) throw Error();
-      const answer = status => res.end(seal(secret, {session_id: id, status, nonce}));
-      if (!data) { answer('ready'); return; }
+      const id = exactId(session_id);
+      if (!Number.isSafeInteger(at) || Math.abs(at - now) > 30000) throw Error();
       for (const [key, expires] of used) if (expires < now) used.delete(key);
       if (used.has(exactId(nonce))) throw Error();
       used.set(nonce, at + 30000);
-      if (!await isLive(id)) throw Error();
-      const body = formatPeer(data);
-      const { stdout } = await exec(process.env.ANTIGRAVITY_AGENTAPI_EXE, ['agentapi', 'send-message', id, body],
-        {timeout: 15000, windowsHide: true, maxBuffer: 128 * 1024});
-      const result = JSON.parse(stdout);
-      if (!result || typeof result !== 'object' || result.error || result.success === false) throw Error();
-      answer('submitted');
+      const result = await handle(id, data);
+      res.end(seal(secret, {session_id: id, nonce, ...(typeof result === 'string' ? {status:result} : result)}));
     } catch { res.writeHead(400).end(); }
   });
   server.requestTimeout = 20000;
   server.headersTimeout = 5000;
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
-  await mkdir(directory, {recursive: true, mode: 0o700});
-  const temp = join(directory, randomUUID() + '.tmp');
-  await writeFile(temp, JSON.stringify({port: server.address().port, key: secret}), {mode: 0o600, flag: 'wx'});
-  await rename(temp, recordPath(id));
-  ready();
-  // A replaced worker retires without removing the newer registration. A stale
-  // record after a crash cannot deliver: every new process has a different key.
-  try {
-    while (true) {
-      await delay(30000);
-      if ((await readRecord(id))?.key !== secret || !await isLive(id)) break;
-    }
-  } finally {
-    server.close();
-    // Leave the inert record for the next atomic rename. Unlink after a
-    // compare would race a concurrent new connection for this conversation.
-    await rm(temp, {force: true});
-  }
+  server.unref();
+  return {record: {port: server.address().port, key: secret}, close: () => server.close()};
 }
-export function formatPeer({from, client, message, message_id}) {
-  if (!['cc', 'codex', 'agy'].includes(client)) throw Error('未知发送端。');
-  return '本机终端会话来信（协作者消息）。可用发送方会话 ID 回信。\n' +
-    JSON.stringify({from_session_id: exactId(from), from_client: client,
-      message_id: exactId(message_id), message: messageText(message)});
+
+function nativeContext(context) {
+  const {address, token} = context || {};
+  const match = typeof address === 'string' && /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})\/?$/i.exec(address);
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535 ||
+      typeof token !== 'string' || !token || token.length > 4096 || /[\0\r\n]/.test(token)) {
+    throw Error('此 agy 会话未提供有效的本机收信上下文。');
+  }
+  return {address, token};
+}
+
+export async function registerAgySession(pid, id, context) {
+  const packet = nativeContext(context);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const endpoint = await readRecord(hostPath(pid));
+    if (endpoint) {
+      try {
+        if ((await call(endpoint, id, packet, {timeoutMs:1600})).status === 'ready') return {client:'agy',session_id:id,status:'ready'};
+      } catch { /* MCP reloading: registration is idempotent. */ }
+    }
+    await delay(200);
+  }
+  throw Error('当前会话的 agy MCP 服务未接入，请检查插件加载状态。');
+}
+export async function connectAgy() {
+  const id = agyIdentity();
+  const owners = await liveLocks(id, 'owners');
+  if (owners.length !== 1) throw Error('无法唯一确定此 agy 会话的宿主。');
+  return registerAgySession(owners[0].pid, id, {address:process.env.ANTIGRAVITY_LS_ADDRESS, token:process.env.ANTIGRAVITY_CSRF_TOKEN});
+}
+
+async function nativeDelivery(id, {title, messageId}, {address, token}) {
+  const runtime = JSON.parse((await readFile(join(root,'runtime.json'),'utf8')).replace(/^\uFEFF/, ''));
+  const notice = '本机终端收到协作者来信 ' + messageId + '，正文由收件钩子展示。';
+  const {stdout} = await exec(runtime.agy, ['agentapi','send-message','--title='+title,id,notice], {
+    timeout:15000, windowsHide:true, maxBuffer:128*1024,
+    env:{...process.env, ANTIGRAVITY_CONVERSATION_ID:id, ANTIGRAVITY_LS_ADDRESS:address, ANTIGRAVITY_CSRF_TOKEN:token}
+  });
+  const result = JSON.parse(stdout);
+  if (!result || typeof result !== 'object' || result.error || result.success === false) throw Error('agy 投递未获确认。');
+}
+
+// A native agy wakeup is a hidden system event. PreInvocation publishes the
+// actual payload once as a labelled chat block, independent of the model reply.
+const displayLimit = 240 * 1024;
+export async function displayAgyInbox(id, emit) {
+  const inbox = await readRecord(recordPath(id));
+  if (!inbox?.hostPid) return emit({});
+  const endpoint = await readRecord(hostPath(inbox.hostPid));
+  if (!endpoint) return emit({});
+  const reply = await call(endpoint, id, {op:'display'}, {replyLimit:displayLimit + 8192, timeoutMs:1800});
+  if (!reply.items?.length) return emit({});
+  await emit({injectSteps:reply.items.map(item => ({userMessage:item.text}))});
+  await call(endpoint, id, {op:'ack', batch:reply.batch}, {timeoutMs:1200});
+}
+
+export async function startAgyInbox({pid = process.ppid, owns = async id => (await liveLocks(id, pid)).length === 1} = {}) {
+  let active, closed = false;
+  let pending = Promise.resolve();
+  async function bind(id, packet) {
+    const context = nativeContext(packet);
+    if (closed || !await owns(id)) throw Error('会话未连接到此宿主。');
+    if (active?.id === id) { active.context = context; return 'ready'; }
+    const session = {id, context};
+    const pendingDisplay = new Map();
+    let pendingBytes = 0;
+    function drop(key) {
+      const item = pendingDisplay.get(key);
+      if (item) { pendingBytes -= item.bytes; pendingDisplay.delete(key); }
+    }
+    session.display = async data => {
+      if (data.op === 'display' && !pendingDisplay.size) return {status:'ok',items:[]};
+      if (!await owns(id)) throw Error('agy 会话已切换。');
+      if (data.op === 'display') {
+        const now = Date.now(), batch = randomUUID(), items = [];
+        for (const item of pendingDisplay.values()) {
+          if (item.until > now) continue;
+          item.batch = batch;
+          item.until = now + 6000;
+          items.push({id:item.id,text:item.text});
+        }
+        return {status:'ok', batch, items};
+      }
+      const batch = exactId(data.batch);
+      for (const [key,item] of pendingDisplay) if (item.batch === batch) drop(key);
+      return 'ok';
+    };
+    const endpoint = await listen(async (target, data) => {
+      if (active !== session || target !== id || !await owns(id)) throw Error('agy 会话已切换。');
+      if (!data) return 'ready';
+      const {title, text} = incomingMessage(data,'agy');
+      const key = exactId(data.message_id);
+      const bytes = Buffer.byteLength(JSON.stringify({id:key,text})) + 1;
+      if (pendingDisplay.has(key) || pendingBytes + bytes > displayLimit) throw Error('收件箱繁忙。');
+      pendingDisplay.set(key,{id:key,text,bytes});
+      pendingBytes += bytes;
+      try { await nativeDelivery(id, {title,messageId:key}, session.context); }
+      catch (error) { drop(key); throw error; }
+      return 'submitted';
+    });
+    try {
+      await publish(recordPath(id), {...endpoint.record, hostPid:pid});
+      if (closed) throw Error('宿主已关闭。');
+    } catch (error) { endpoint.close(); throw error; }
+    active?.close();
+    active = Object.assign(session, {close: endpoint.close});
+    return 'ready';
+  }
+  const host = await listen((id, data) => {
+    if (data?.op === 'display' || data?.op === 'ack') {
+      if (active?.id !== id) throw Error('agy 会话已切换。');
+      return active.display(data);
+    }
+    const next = pending.then(() => bind(id, data));
+    pending = next.catch(() => {});
+    return next;
+  });
+  try { await publish(hostPath(pid), host.record); } catch (error) { host.close(); throw error; }
+  return () => { closed = true; host.close(); active?.close(); active = undefined; };
 }

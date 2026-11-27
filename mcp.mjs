@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline';
 import { codexCaller, exactId, liveLocks } from './common.mjs';
 import { resolveClaudeCaller } from './vendor/claude-sessions.mjs';
 import { listSessions, sendMessage } from './router.mjs';
+import { startAgyInbox } from './agy-receiver.mjs';
 
 const empty = {type: 'object', properties: {}, additionalProperties: false};
 const tools = [
@@ -9,7 +10,7 @@ const tools = [
     annotations: {readOnlyHint: true, openWorldHint: false}},
   {name: 'list_sessions', description: '列出本机运行中的 CC、Codex 和 agy 会话 ID 及接入状态。', inputSchema: empty,
     annotations: {readOnlyHint: true, openWorldHint: false}},
-  {name: 'send_message', description: '直接向一个完整的本机会话 UUID 发送协作者消息。回信时使用来信中的 from_session_id。',
+  {name: 'send_message', description: '直接向一个完整的本机会话 UUID 发送协作者消息。回信使用来信标出的发送方会话 ID。',
     inputSchema: {type: 'object', required: ['session_id','message'], additionalProperties: false,
       properties: {session_id: {type: 'string', format: 'uuid'}, message: {type: 'string', minLength: 1, maxLength: 14000}}}}
 ];
@@ -36,7 +37,7 @@ export function startMcp(client) {
     if (m.method === 'initialize') {
       const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
       result = {protocolVersion: versions.includes(m.params?.protocolVersion) ? m.params.protocolVersion : versions[0],
-        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.1.0'}};
+        capabilities: {tools: {}}, serverInfo: {name: 'terminal-session-bridge', version: '0.2.0'}};
     } else if (m.method === 'ping') result = {};
     else if (m.method === 'tools/list') result = {tools};
     else if (m.method === 'tools/call') {
@@ -56,7 +57,14 @@ export function startMcp(client) {
     } else { write({id: m.id, error: {code: -32601, message: 'Method not found'}}); return; }
     write({id: m.id, result});
   }
-  createInterface({input: process.stdin, crlfDelay: Infinity}).on('line', line => {
+  const input = createInterface({input: process.stdin, crlfDelay: Infinity});
+  if (client === 'agy') {
+    const host = startAgyInbox().catch(() => {
+      process.stderr.write('终端消息接收器初始化失败。\n');
+    });
+    input.once('close', () => { host.then(close => close?.()); });
+  }
+  input.on('line', line => {
     dispatch(line).catch(() => { process.exitCode = 1; });
   });
 }

@@ -18,7 +18,7 @@ class ProcessInfo(ctypes.Structure):
                 ('status', win.ULONG), ('session', win.DWORD), ('restartable', win.BOOL)]
 
 
-def agy_holds_file(path, pid):
+def agy_owners(path):
     # Restart Manager reports processes currently holding this file. Query only.
     api = ctypes.WinDLL('rstrtmgr', use_last_error=True)
     handle = win.DWORD()
@@ -37,8 +37,8 @@ def agy_holds_file(path, pid):
             code = api.RmGetList(handle, ctypes.byref(needed), ctypes.byref(count),
                                  entries, ctypes.byref(reason))
             if code == 0:
-                return any(row.process.pid == pid and row.app.lower() == 'agy.exe'
-                           for row in (entries or [])[:count.value])
+                return [row.process.pid for row in (entries or [])[:count.value]
+                        if row.app.lower() == 'agy.exe']
             if code != 234:  # ERROR_MORE_DATA, including concurrent opens
                 raise ctypes.WinError(code)
             count.value = needed.value
@@ -90,10 +90,14 @@ def sessions(exact, agy_parent):
                 continue
             if session_id != path.stem.lower() or not held(path):
                 continue
-            if not agy_parent or agy_holds_file(path, agy_parent):
+            if agy_parent == 'owners' and client == 'agy':
+                for pid in agy_owners(path):
+                    yield {'client': client, 'session_id': session_id, 'pid': pid}
+            elif not agy_parent or agy_parent in agy_owners(path):
                 yield {'client': client, 'session_id': session_id}
 
 
 if __name__ == '__main__':
     target = str(uuid.UUID(sys.argv[1])) if sys.argv[1] != '-' else None
-    print(json.dumps(list(sessions(target, int(sys.argv[2])))))
+    selector = sys.argv[2] if sys.argv[2] == 'owners' and target else int(sys.argv[2])
+    print(json.dumps(list(sessions(target, selector))))

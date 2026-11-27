@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexCaller, exactId, messageText, root } from '../common.mjs';
-import { formatPeer } from '../agy-receiver.mjs';
+import { incomingMessage } from '../peer-message.mjs';
 import { sendMessage } from '../router.mjs';
 
 test('只接受完整 UUID，保留正文并携带可回信的原生 ID', () => {
@@ -14,12 +14,24 @@ test('只接受完整 UUID，保留正文并携带可回信的原生 ID', () => 
   for (const bad of ['latest', id.slice(0, 8), id + '\n', null]) assert.throws(() => exactId(bad));
   const message = '中文\n"引号" & $(echo test)\n';
   for (const client of ['cc', 'codex', 'agy']) {
-    const envelope = formatPeer({from: id, client, message, message_id: randomUUID()});
-    const packet = JSON.parse(envelope.slice(envelope.indexOf('\n') + 1));
-    assert.equal(packet.message, message);
-    assert.equal(packet.from_session_id, id);
+    const data = {from:id, client, message, message_id:randomUUID()};
+    for (const recipient of ['cc', 'codex', 'agy']) {
+      const {title, text} = incomingMessage(data, recipient);
+      assert.ok(title.includes({cc:'Claude Code', codex:'Codex', agy:'agy'}[client]));
+      assert.ok(text.includes(message));
+      assert.ok(text.includes(id));
+      assert.ok(text.startsWith(recipient === 'cc' ? message : title+'\n\n'+message));
+      assert.ok(!text.includes('<cross-session-message '));
+    }
   }
   for (const bad of [' ', '\0', 'a'.repeat(14001)]) assert.throws(() => messageText(bad));
+});
+
+test('渲染多行消息时不会执行终端控制序列', () => {
+  const {text} = incomingMessage({from:randomUUID(), client:'agy', message_id:randomUUID(),
+    message:'before\x1b[2J\r\nafter'}, 'codex');
+  assert.ok(text.includes('before\nafter'));
+  assert.ok(!text.includes('\x1b'));
 });
 
 test('Codex 共享进程按每次调用的会话返回地址，拒绝冲突和缺失', () => {

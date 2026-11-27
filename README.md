@@ -9,10 +9,16 @@
 | 告诉我当前会话 ID | `session_info` |
 | 列出本机在线终端 | `list_sessions` |
 | 给会话 ［完整 UUID］ 发消息「构建完成」 | `send_message`，参数为 `session_id` 和 `message` |
-| 向刚才这条消息的发送方回复「收到」 | 使用该条来信的 `from_session_id` |
+| 向刚才这条消息的发送方回复「收到」 | 使用来信标出的回信会话 ID |
 | 让 agy 和 GPT 协作完成订单页 | 启用 `fullstack-collab`，agy 做前端，GPT（Codex）做后端，先约定接口再联调。点名 CC 时，它可接手任一端的模块。 |
 
-agy 在新会话的首轮请求启动一个由自身管理的接收任务。已有会话或列表中显示 `needs_connection` 的会话，可以在该 agy 终端说 **“连接终端消息”**。状态变为 `available` 后即可在空闲时收信。若客户端询问本次工具或接收任务的执行权限，请按需要选择。安装前已打开的终端若看不到工具，可重新打开并恢复原会话。
+agy 在首轮通过一次前台命令登记收信连接。命令返回 `ready` 后立即退出，随后由插件的 MCP 进程监听，终端底部无需挂着后台任务。若客户端询问本次连接的权限，按需选择。列表中显示 `needs_connection` 时，可在对应的 agy 会话说 **“连接终端消息”**。从旧版升级时，重新打开终端并恢复原会话即可加载新版。
+
+## 插件包含什么
+
+- **2 个技能。** `terminal-message` 随 agy 插件安装，用于连接和收发消息。`fullstack-collab` 安装到三个客户端，用于前后端分工与联调。
+- **1 个 MCP 服务，3 个工具。** `session_info` 查本会话 ID，`list_sessions` 查在线会话，`send_message` 按 ID 发送。三个客户端都提供这组工具。
+- **1 组 agy 钩子，监听 2 个事件。** `SessionStart` 请求短连接登记，`PreInvocation` 将待显示的来信放进聊天区。CC 使用可展开的原生消息卡片，Codex 和 agy 显示发送方、分行正文和回信会话 ID。
 
 ## 本机安装
 
@@ -36,7 +42,7 @@ agy 在新会话的首轮请求启动一个由自身管理的接收任务。已�
 
 ## 实现
 
-CC 使用本地进程注册和原生收件通道。Codex 使用每次 MCP 调用附带的线程 ID，优先投递到已加载的 daemon 线程，独立终端通过活动写锁识别并使用 `codex queue`。agy 通过 Windows Restart Manager 验证哪个原生会话锁由 MCP 父进程持有。agy 接收器只监听本机回环地址，使用当前会话提供的 `agentapi send-message` 投递。插件自身不保存消息正文。各终端沿用自身的对话记录设置。
+CC 使用本地进程注册和原生收件通道。Codex 使用每次 MCP 调用附带的线程 ID，优先投递到已加载的 daemon 线程，独立终端通过活动写锁识别并使用 `codex queue`。agy 通过 Windows Restart Manager 验证原生会话锁的持有进程，在登记和投递时核对会话归属。MCP 仅在内存中保管该会话的原生连接上下文，使用本机回环连接和 `agentapi send-message --title` 投递。各终端沿用自身的对话记录设置。
 
 CC 和 Codex 的底层传输代码来自 KeeVeeG 的 MIT 许可项目，在 `vendor/LICENSE` 中保留了版权说明。agy 接口和生命周期钩子见 [Google 的 agentapi 说明](https://antigravity.google/docs/sidecars) 和 [插件钩子文档](https://antigravity.google/docs/hooks)。
 

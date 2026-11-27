@@ -31,9 +31,9 @@ New-Item -ItemType Directory -Path $receiverDir -Force | Out-Null
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & icacls.exe $receiverDir '/inheritance:r' '/grant:r' ("*" + $sid + ':(OI)(CI)F') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot protect the local receiver keys.' }
-@{python=$python} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
-foreach ($file in 'package.json','cli.mjs','common.mjs','router.mjs','mcp.mjs','agy-receiver.mjs','live_sessions.py') {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $appDir -Force
+@{python=$python; agy=$agy} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $appDir 'runtime.json') -Encoding utf8
+foreach ($file in 'package.json','peer-message.mjs','common.mjs','live_sessions.py','agy-receiver.mjs','router.mjs','mcp.mjs','cli.mjs') {
+    Install-PluginFile (Join-Path $PSScriptRoot $file) (Join-Path $appDir $file)
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vendor') -Destination $appDir -Recurse -Force
 $ccState = & $cc mcp get $name 2>$null | Out-String
